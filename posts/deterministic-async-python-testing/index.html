@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Deterministic Testing for Async Python Retry Loops and Rate Limiters with Pytest — Ravi Barfa</title>
+  <meta name="description" content="Replace flaky wall-clock sleeps with a tiny Clock protocol and FakeClock to test async exponential backoff, Retry-After handling, and token-bucket rate limiters in 0.03 seconds." />
+  <link rel="stylesheet" href="../../styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="../../">Ravi Barfa · Engineering &amp; Technical Writing</a>
+      <nav>
+        <a href="../../">Articles</a>
+        <a href="https://github.com/Ravi1317" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    
+    <article class="post">
+      <div class="meta">
+        <span class="badge">Step-by-Step Tutorial</span>
+        By <strong>Ravi Barfa</strong> · December 27, 2026 · 9 min read
+      </div>
+      <h1>Deterministic Testing for Async Python Retry Loops and Rate Limiters with Pytest</h1>
+      
+      <p>Retry loops and rate limiters are the first things that keep an async Python service alive when an upstream API starts returning <code>429 Too Many Requests</code> or <code>503 Service Unavailable</code>. They are also among the most poorly tested modules in production codebases.</p>
+<p>The reason is obvious the first time you write a unit test for exponential backoff. If your retry policy waits <code>0.5s</code>, <code>1.0s</code>, <code>2.0s</code>, and <code>4.0s</code> with random jitter, a single test case takes nearly eight seconds of wall-clock time—and still flakes on a busy CI runner when <code>asyncio.sleep</code> wakes up 40 milliseconds late. Most teams respond in one of two ways: either they shrink timeouts to <code>0.001s</code> in tests (which hides timing bugs and still races under load), or they monkeypatch <code>asyncio.sleep</code> globally (which breaks unrelated coroutines and leaves <code>time.monotonic()</code> out of sync).</p>
+<p>There is a cleaner pattern that requires zero third-party mocking libraries: <strong>inject a tiny <code>Clock</code> protocol</strong> that owns both <code>now()</code> and <code>sleep()</code>, and pass a deterministic <code>FakeClock</code> in your <code>pytest</code> suite.</p>
+<p>In this tutorial, you will build a zero-dependency async resilience package in Python 3.11+ containing:</p>
+<ol><li>A <code>Clock</code> protocol with <code>SystemClock</code> (production) and <code>FakeClock</code> (tests).</li><li>A concurrency-safe <code>AsyncTokenBucket</code> rate limiter.</li><li>An exponential backoff retry helper that supports pluggable jitter and server <code>Retry-After</code> headers.</li><li>A 7-test <code>pytest</code> suite that simulates over 17 seconds of virtual backoff and rate-limiting behavior in <strong>0.03 seconds</strong> of real time with zero flakiness.</li></ol>
+<hr />
+<h2>Project Layout</h2>
+<p>Create a small standalone package so the code is easy to run and extend:</p>
+<pre class="code-block"><div class="code-lang">text</div><code>demo/
+├── pyproject.toml
+├── async_resilience/
+│   ├── __init__.py
+│   ├── clock.py
+│   ├── limiter.py
+│   └── retry.py
+└── tests/
+    └── test_resilience.py</code></pre>
+<p>Configure <code>pyproject.toml</code> so <code>pytest</code> finds the package without needing editable installs:</p>
+<pre class="code-block"><div class="code-lang">toml</div><code>[project]
+name = &quot;async-resilience-demo&quot;
+version = &quot;0.1.0&quot;
+description = &quot;Deterministic testing for async Python retry loops and token-bucket rate limiters.&quot;
+requires-python = &quot;&gt;=3.11&quot;
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = [&quot;.&quot;]
+testpaths = [&quot;tests&quot;]</code></pre>
+<hr />
+<h2>Step 1: Define a <code>Clock</code> Protocol Instead of Calling <code>asyncio.sleep</code> Directly</h2>
+<p>Most timing bugs in async tests happen because <code>time.monotonic()</code> and <code>asyncio.sleep()</code> are decoupled. If you mock <code>asyncio.sleep</code> to be a no-op, a token bucket that refills based on <code>time.monotonic() - last_refill</code> will see <code>0.0</code> elapsed seconds and loop forever.</p>
+<p>Grouping both operations behind a single <code>Clock</code> protocol guarantees that sleeping always advances the same clock that rate limiters and timeouts read.</p>
+<p>Create <code>async_resilience/clock.py</code>:</p>
+<pre class="code-block"><div class="code-lang">python</div><code>from __future__ import annotations
+
+import asyncio
+import time
+from typing import Protocol
+
+
+class Clock(Protocol):
+    &quot;&quot;&quot;Minimal time abstraction for deterministic async testing.&quot;&quot;&quot;
+
+    def now(self) -&gt; float:
+        &quot;&quot;&quot;Return monotonic time in seconds.&quot;&quot;&quot;
+        ...
+
+    async def sleep(self, delay: float) -&gt; None:
+        &quot;&quot;&quot;Suspend execution for delay seconds.&quot;&quot;&quot;
+        ...
+
+
+class SystemClock:
+    &quot;&quot;&quot;Production clock backed by time.monotonic and asyncio.sleep.&quot;&quot;&quot;
+
+    def now(self) -&gt; float:
+        return time.monotonic()
+
+    async def sleep(self, delay: float) -&gt; None:
+        if delay &gt; 0:
+            await asyncio.sleep(delay)
+
+
+class FakeClock:
+    &quot;&quot;&quot;Virtual clock for tests: advances instantly and records every sleep.&quot;&quot;&quot;
+
+    def __init__(self, start: float = 0.0) -&gt; None:
+        self._now: float = float(start)
+        self.sleeps: list[float] = []
+
+    def now(self) -&gt; float:
+        return self._now
+
+    def advance(self, seconds: float) -&gt; None:
+        if seconds &lt; 0:
+            raise ValueError(&quot;Cannot advance FakeClock backwards&quot;)
+        self._now += seconds
+
+    async def sleep(self, delay: float) -&gt; None:
+        if delay &lt; 0:
+            raise ValueError(&quot;Sleep delay must be non-negative&quot;)
+        self.sleeps.append(delay)
+        self._now += delay
+        # Yield once to the event loop so concurrent tasks interleave realistically.
+        await asyncio.sleep(0)</code></pre>
+<p>Notice the <code>await asyncio.sleep(0)</code> at the end of <code>FakeClock.sleep</code>. That single line is critical: without it, a coroutine calling <code>clock.sleep()</code> would never yield control back to the <code>asyncio</code> event loop, which would mask task-interleaving bugs when testing concurrent callers with <code>asyncio.gather</code>.</p>
+<hr />
+<h2>Step 2: Build a Concurrency-Safe <code>AsyncTokenBucket</code></h2>
+<p>A token bucket allows short bursts up to <code>capacity</code> while enforcing a steady refill rate of <code>rate_per_sec</code>. In async code, the subtle bug to avoid is allowing two coroutines to observe the same token count concurrently and both proceed without waiting.</p>
+<p>Wrapping refill, deficit calculation, and waiting inside an <code>asyncio.Lock</code> serializes token reservations cleanly. Create <code>async_resilience/limiter.py</code>:</p>
+<pre class="code-block"><div class="code-lang">python</div><code>from __future__ import annotations
+
+import asyncio
+from .clock import Clock, SystemClock
+
+
+class AsyncTokenBucket:
+    &quot;&quot;&quot;Deterministic, concurrency-safe async token bucket rate limiter.&quot;&quot;&quot;
+
+    def __init__(
+        self,
+        rate_per_sec: float,
+        capacity: float,
+        clock: Clock | None = None,
+    ) -&gt; None:
+        if rate_per_sec &lt;= 0 or capacity &lt;= 0:
+            raise ValueError(&quot;rate_per_sec and capacity must be positive&quot;)
+        self.rate_per_sec = float(rate_per_sec)
+        self.capacity = float(capacity)
+        self._clock: Clock = clock or SystemClock()
+        self._tokens: float = float(capacity)
+        self._last_refill: float = self._clock.now()
+        self._lock = asyncio.Lock()
+
+    def _refill(self) -&gt; None:
+        now = self._clock.now()
+        elapsed = max(0.0, now - self._last_refill)
+        if elapsed &gt; 0:
+            self._tokens = min(self.capacity, self._tokens + elapsed * self.rate_per_sec)
+            self._last_refill = now
+
+    async def acquire(self, tokens: float = 1.0) -&gt; float:
+        &quot;&quot;&quot;Acquire tokens, sleeping on the injected clock if needed. Returns wait time.&quot;&quot;&quot;
+        if tokens &lt;= 0:
+            raise ValueError(&quot;tokens must be positive&quot;)
+        if tokens &gt; self.capacity:
+            raise ValueError(&quot;requested tokens exceed bucket capacity&quot;)
+
+        async with self._lock:
+            self._refill()
+            if self._tokens &gt;= tokens:
+                self._tokens -= tokens
+                return 0.0
+
+            deficit = tokens - self._tokens
+            wait_seconds = deficit / self.rate_per_sec
+            await self._clock.sleep(wait_seconds)
+            self._refill()
+            self._tokens = max(0.0, self._tokens - tokens)
+            return wait_seconds</code></pre>
+<p>Because <code>acquire()</code> returns the exact wait duration and uses <code>self._clock</code>, tests can assert both the caller's wait time and the clock's exact virtual timestamps down to floating-point precision.</p>
+<hr />
+<h2>Step 3: Implement Bounded Exponential Backoff with <code>Retry-After</code> Support</h2>
+<p>Production retry helpers need four properties that ad-hoc <code>for</code> loops frequently get wrong:</p>
+<ol><li><strong>Bounded delays:</strong> Exponential growth (<code>base_delay * 2**(attempt - 1)</code>) must be capped at <code>max_delay</code>.</li><li><strong>Pluggable jitter:</strong> Production defaults to full jitter (<code>random.uniform(0.0, delay)</code>) to prevent thundering herds, while tests inject a deterministic function (such as <code>lambda d: d</code>).</li><li><strong>Server <code>Retry-After</code> precedence:</strong> When an upstream returns HTTP <code>429</code> with a <code>Retry-After</code> header, the client should wait at least that long (up to <code>max_delay</code>).</li><li><strong>Selective retries:</strong> Permanent client errors like <code>ValueError</code> or HTTP <code>400</code> must fail immediately rather than wasting retry attempts.</li></ol>
+<p>Create <code>async_resilience/retry.py</code>:</p>
+<pre class="code-block"><div class="code-lang">python</div><code>from __future__ import annotations
+
+import random
+from dataclasses import dataclass
+from typing import Awaitable, Callable, TypeVar
+
+from .clock import Clock, SystemClock
+
+T = TypeVar(&quot;T&quot;)
+
+
+class RetryAfterError(Exception):
+    &quot;&quot;&quot;Transient error carrying an explicit server Retry-After delay in seconds.&quot;&quot;&quot;
+
+    def __init__(self, message: str, retry_after: float) -&gt; None:
+        super().__init__(message)
+        self.retry_after = float(retry_after)
+
+
+class RetryExhaustedError(Exception):
+    &quot;&quot;&quot;Raised when an operation still fails after all retry attempts.&quot;&quot;&quot;
+
+    def __init__(self, attempts: int, last_error: Exception) -&gt; None:
+        super().__init__(f&quot;Operation failed after {attempts} attempts: {last_error}&quot;)
+        self.attempts = attempts
+        self.last_error = last_error
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    max_attempts: int = 4
+    base_delay: float = 0.5
+    max_delay: float = 8.0
+    jitter_fn: Callable[[float], float] = lambda delay: random.uniform(0.0, delay)
+
+    def compute_delay(self, attempt: int) -&gt; float:
+        &quot;&quot;&quot;Compute bounded exponential backoff with pluggable jitter (1-indexed attempt).&quot;&quot;&quot;
+        raw = min(self.max_delay, self.base_delay * (2 ** (attempt - 1)))
+        return max(0.0, self.jitter_fn(raw))
+
+
+async def retry_with_backoff(
+    operation: Callable[[], Awaitable[T]],
+    policy: RetryPolicy,
+    clock: Clock | None = None,
+    retry_on: tuple[type[Exception], ...] = (TimeoutError, ConnectionError, RetryAfterError),
+) -&gt; T:
+    &quot;&quot;&quot;Run an async operation with deterministic backoff via an injected Clock.&quot;&quot;&quot;
+    if policy.max_attempts &lt; 1:
+        raise ValueError(&quot;max_attempts must be &gt;= 1&quot;)
+
+    active_clock = clock or SystemClock()
+    last_error: Exception | None = None
+
+    for attempt in range(1, policy.max_attempts + 1):
+        try:
+            return await operation()
+        except retry_on as exc:
+            last_error = exc
+            if attempt == policy.max_attempts:
+                break
+
+            computed = policy.compute_delay(attempt)
+            if isinstance(exc, RetryAfterError):
+                delay = min(policy.max_delay, max(computed, exc.retry_after))
+            else:
+                delay = computed
+
+            await active_clock.sleep(delay)
+
+    assert last_error is not None
+    raise RetryExhaustedError(attempts=policy.max_attempts, last_error=last_error) from last_error</code></pre>
+<p>Re-export the public surface in <code>async_resilience/__init__.py</code>:</p>
+<pre class="code-block"><div class="code-lang">python</div><code>from .clock import Clock, FakeClock, SystemClock
+from .limiter import AsyncTokenBucket
+from .retry import RetryAfterError, RetryExhaustedError, RetryPolicy, retry_with_backoff
+
+__all__ = [
+    &quot;Clock&quot;,
+    &quot;FakeClock&quot;,
+    &quot;SystemClock&quot;,
+    &quot;AsyncTokenBucket&quot;,
+    &quot;RetryAfterError&quot;,
+    &quot;RetryExhaustedError&quot;,
+    &quot;RetryPolicy&quot;,
+    &quot;retry_with_backoff&quot;,
+]</code></pre>
+<hr />
+<h2>Step 4: Write Deterministic Pytest Coverage</h2>
+<p>With <code>FakeClock</code> in place, every timing edge case becomes a fast, exact assertion—no <code>pytest-asyncio</code> plugin required if you invoke <code>asyncio.run()</code> directly in each test.</p>
+<p>Create <code>tests/test_resilience.py</code>:</p>
+<pre class="code-block"><div class="code-lang">python</div><code>import asyncio
+import pytest
+
+from async_resilience import (
+    AsyncTokenBucket,
+    FakeClock,
+    RetryAfterError,
+    RetryExhaustedError,
+    RetryPolicy,
+    retry_with_backoff,
+)
+
+
+def test_exponential_backoff_schedule_is_deterministic():
+    clock = FakeClock(start=100.0)
+    attempts = 0
+
+    async def flaky_call() -&gt; str:
+        nonlocal attempts
+        attempts += 1
+        if attempts &lt; 4:
+            raise TimeoutError(f&quot;transient failure #{attempts}&quot;)
+        return &quot;ok&quot;
+
+    policy = RetryPolicy(max_attempts=5, base_delay=0.5, max_delay=10.0, jitter_fn=lambda d: d)
+    result = asyncio.run(retry_with_backoff(flaky_call, policy=policy, clock=clock))
+
+    assert result == &quot;ok&quot;
+    assert attempts == 4
+    assert clock.sleeps == [0.5, 1.0, 2.0]
+    assert clock.now() == pytest.approx(103.5)
+
+
+def test_retry_after_header_overrides_shorter_backoff():
+    clock = FakeClock()
+    attempts = 0
+
+    async def rate_limited_call() -&gt; str:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RetryAfterError(&quot;HTTP 429 Too Many Requests&quot;, retry_after=5.0)
+        return &quot;recovered&quot;
+
+    policy = RetryPolicy(max_attempts=3, base_delay=0.5, max_delay=10.0, jitter_fn=lambda d: d)
+    result = asyncio.run(retry_with_backoff(rate_limited_call, policy=policy, clock=clock))
+
+    assert result == &quot;recovered&quot;
+    assert clock.sleeps == [5.0]
+    assert clock.now() == pytest.approx(5.0)
+
+
+def test_non_retryable_error_fails_immediately():
+    clock = FakeClock()
+    attempts = 0
+
+    async def bad_request() -&gt; str:
+        nonlocal attempts
+        attempts += 1
+        raise ValueError(&quot;HTTP 400 invalid payload&quot;)
+
+    policy = RetryPolicy(max_attempts=4, base_delay=1.0, jitter_fn=lambda d: d)
+    with pytest.raises(ValueError, match=&quot;HTTP 400&quot;):
+        asyncio.run(retry_with_backoff(bad_request, policy=policy, clock=clock))
+
+    assert attempts == 1
+    assert clock.sleeps == []
+
+
+def test_retry_exhausted_reports_attempts_and_caps_max_delay():
+    clock = FakeClock()
+
+    async def always_down() -&gt; str:
+        raise ConnectionError(&quot;upstream unreachable&quot;)
+
+    policy = RetryPolicy(max_attempts=4, base_delay=2.0, max_delay=5.0, jitter_fn=lambda d: d)
+    with pytest.raises(RetryExhaustedError) as exc_info:
+        asyncio.run(retry_with_backoff(always_down, policy=policy, clock=clock))
+
+    assert exc_info.value.attempts == 4
+    assert isinstance(exc_info.value.last_error, ConnectionError)
+    # Attempts 1-&gt;2 (2s), 2-&gt;3 (4s), 3-&gt;4 (capped at 5s)
+    assert clock.sleeps == [2.0, 4.0, 5.0]
+    assert clock.now() == pytest.approx(11.0)
+
+
+def test_token_bucket_burst_and_exact_refill_wait():
+    clock = FakeClock()
+    bucket = AsyncTokenBucket(rate_per_sec=2.0, capacity=2.0, clock=clock)
+
+    async def scenario() -&gt; list[float]:
+        return [
+            await bucket.acquire(1.0),  # burst token #1 -&gt; immediate
+            await bucket.acquire(1.0),  # burst token #2 -&gt; immediate
+            await bucket.acquire(1.0),  # needs 0.5s refill at 2 tokens/sec
+            await bucket.acquire(1.0),  # needs another 0.5s refill
+        ]
+
+    waits = asyncio.run(scenario())
+    assert waits == [0.0, 0.0, 0.5, 0.5]
+    assert clock.sleeps == [0.5, 0.5]
+    assert clock.now() == pytest.approx(1.0)
+
+
+def test_token_bucket_concurrent_callers_are_serialized():
+    clock = FakeClock()
+    bucket = AsyncTokenBucket(rate_per_sec=4.0, capacity=1.0, clock=clock)
+    timestamps: list[float] = []
+
+    async def worker() -&gt; None:
+        await bucket.acquire(1.0)
+        timestamps.append(clock.now())
+
+    async def scenario() -&gt; None:
+        await asyncio.gather(*(worker() for _ in range(5)))
+
+    asyncio.run(scenario())
+    # 1 immediate token + 4 refills at 0.25s intervals
+    assert timestamps == pytest.approx([0.0, 0.25, 0.5, 0.75, 1.0])
+
+
+def test_combined_rate_limiter_and_retry_loop():
+    clock = FakeClock()
+    bucket = AsyncTokenBucket(rate_per_sec=2.0, capacity=1.0, clock=clock)
+    call_times: list[float] = []
+
+    async def rate_limited_rpc() -&gt; str:
+        await bucket.acquire(1.0)
+        call_times.append(clock.now())
+        if len(call_times) &lt; 3:
+            raise TimeoutError(&quot;backend timeout&quot;)
+        return &quot;done&quot;
+
+    policy = RetryPolicy(max_attempts=4, base_delay=0.25, max_delay=2.0, jitter_fn=lambda d: d)
+    result = asyncio.run(retry_with_backoff(rate_limited_rpc, policy=policy, clock=clock))
+
+    assert result == &quot;done&quot;
+    # Call 1 at t=0.0 -&gt; fails -&gt; backoff 0.25s (t=0.25) -&gt; needs 0.25s more for token (t=0.50)
+    # Call 2 at t=0.50 -&gt; fails -&gt; backoff 0.50s (t=1.00) -&gt; token already refilled -&gt; immediate!
+    assert call_times == pytest.approx([0.0, 0.5, 1.0])</code></pre>
+<p>Look closely at the final test (<code>test_combined_rate_limiter_and_retry_loop</code>): because both <code>AsyncTokenBucket</code> and <code>retry_with_backoff</code> share the same <code>FakeClock</code> instance, the test proves how backoff delays interact with token refills. After attempt 1 fails, the <code>0.25s</code> backoff only refills half a token, so the rate limiter waits an additional <code>0.25s</code> before attempt 2 runs at <code>t = 0.5s</code>. After attempt 2 fails, the <code>0.50s</code> backoff fully refills the bucket, so attempt 3 runs immediately at <code>t = 1.0s</code>. Trying to assert that interaction against wall-clock time would be brittle; with a shared <code>FakeClock</code>, it is exact.</p>
+<hr />
+<h2>Step 5: Run the Suite</h2>
+<p>Run <code>pytest -v</code> from the <code>demo/</code> directory:</p>
+<pre class="code-block"><div class="code-lang">bash</div><code>pytest -v</code></pre>
+<p>Verified output:</p>
+<pre class="code-block"><div class="code-lang">text</div><code>tests/test_resilience.py::test_exponential_backoff_schedule_is_deterministic PASSED [ 14%]
+tests/test_resilience.py::test_retry_after_header_overrides_shorter_backoff PASSED [ 28%]
+tests/test_resilience.py::test_non_retryable_error_fails_immediately PASSED [ 42%]
+tests/test_resilience.py::test_retry_exhausted_reports_attempts_and_caps_max_delay PASSED [ 57%]
+tests/test_resilience.py::test_token_bucket_burst_and_exact_refill_wait PASSED [ 71%]
+tests/test_resilience.py::test_token_bucket_concurrent_callers_are_serialized PASSED [ 85%]
+tests/test_resilience.py::test_combined_rate_limiter_and_retry_loop PASSED [100%]
+
+============================== 7 passed in 0.03s ===============================</code></pre>
+<hr />
+<h2>When to Stop Using <code>FakeClock</code></h2>
+<p>A virtual clock is the right tool for verifying <strong>state transitions, backoff math, jitter bounds, and concurrency serialization</strong>. It does not replace every kind of test:</p>
+<ul><li><strong>Real network timeouts:</strong> Keep one or two integration tests against a local test HTTP server (using <code>SystemClock</code>) to verify that your HTTP client's connect/read timeouts actually raise the exceptions listed in <code>retry_on</code>.</li><li><strong>Event-loop starvation:</strong> <code>FakeClock</code> cannot detect CPU-bound work blocking the event loop; profile those paths with real wall-clock benchmarks.</li><li><strong>Process-wide rate limits:</strong> An in-memory <code>AsyncTokenBucket</code> only coordinates coroutines within a single Python worker process. Once you scale horizontally across multiple pods or workers, move the bucket state to Redis (or an API gateway) while keeping the same <code>Clock</code> injection pattern for your client-side retry policy.</li></ul>
+<hr />
+<h2>Key Takeaways</h2>
+<ul><li>Never monkeypatch <code>asyncio.sleep</code> globally when testing resilience code—inject a small <code>Clock</code> protocol that unifies <code>now()</code> and <code>sleep()</code>.</li><li>Include <code>await asyncio.sleep(0)</code> inside <code>FakeClock.sleep()</code> so concurrent tasks still yield to the event loop.</li><li>Make jitter a pure function on <code>RetryPolicy</code> so production gets randomized backoff while tests verify exact schedules.</li><li>Share one <code>FakeClock</code> across your rate limiter and retry helper to catch subtle interactions between refill windows and backoff delays in milliseconds.</li></ul>
+      <hr />
+      <p class="meta"><a href="../../">← Back to all articles</a></p>
+    </article>
+  
+  </main>
+  <footer class="site-footer">
+    Written by <strong>Ravi Barfa</strong> · Backend, Python, Databases, Kubernetes &amp; Practical AI Systems ·
+    <a href="https://github.com/Ravi1317" target="_blank" rel="noopener noreferrer">github.com/Ravi1317</a>
+  </footer>
+</body>
+</html>

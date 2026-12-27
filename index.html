@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Technical Writing &amp; Engineering Notes — Ravi Barfa</title>
+  <meta name="description" content="Code-first backend tutorials and engineering essays by Ravi Barfa." />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="./">Ravi Barfa · Engineering &amp; Technical Writing</a>
+      <nav>
+        <a href="./">Articles</a>
+        <a href="https://github.com/Ravi1317" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    
+  <section class="hero">
+    <h1>Technical Writing &amp; Engineering Notes</h1>
+    <p>Code-first backend tutorials, reproducible benchmarks, and practical essays on Python, SQLite, Kubernetes, and reliable AI systems by <strong>Ravi Barfa</strong>.</p>
+  </section>
+  <section>
+    
+      <div class="post-card">
+        <div class="meta"><span class="badge">Step-by-Step Tutorial</span> December 27, 2026 · 12 min read</div>
+        <h2><a href="./posts/sqlite-hybrid-search/">Building a Hybrid Search Engine in SQLite: Combining FTS5 BM25, Vector Cosine Similarity, and Reciprocal Rank Fusion in Python</a></h2>
+        <p>Build a zero-dependency embedded hybrid search engine in Python and SQLite combining FTS5 BM25, float32 vector cosine similarity, and Reciprocal Rank Fusion—complete with an offline MRR@5 and nDCG@5 evaluation harness.</p>
+        <div class="meta">#Python &nbsp; #SQLite &nbsp; #Search &nbsp; #AI</div>
+      </div>
+
+      <div class="post-card">
+        <div class="meta"><span class="badge">Step-by-Step Tutorial</span> December 27, 2026 · 9 min read</div>
+        <h2><a href="./posts/deterministic-async-python-testing/">Deterministic Testing for Async Python Retry Loops and Rate Limiters with Pytest</a></h2>
+        <p>Replace flaky wall-clock sleeps with a tiny Clock protocol and FakeClock to test async exponential backoff, Retry-After handling, and token-bucket rate limiters in 0.03 seconds.</p>
+        <div class="meta">#Python &nbsp; #Asyncio &nbsp; #Pytest &nbsp; #Reliability</div>
+      </div>
+
+      <div class="post-card">
+        <div class="meta"><span class="badge">Engineering Essay</span> December 27, 2026 · 7 min read</div>
+        <h2><a href="./posts/why-ai-prototypes-fail-in-production/">Why Most AI Prototypes Fail in Production Before They Ever Hit a Model Limit</a></h2>
+        <p>Most production AI failures come from unbudgeted latency, silent structured-output drift, uncached retry storms, and missing offline evaluations—not model intelligence.</p>
+        <div class="meta">#AI Engineering &nbsp; #Backend &nbsp; #Observability &nbsp; #Opinion</div>
+      </div>
+  </section>
+  <section style="margin-top: 2.5rem;">
+    <h2>Open-Source Reference Repositories</h2>
+    <div class="repo-grid">
+      <div class="post-card">
+        <div class="meta"><span class="badge">Python · SQLite</span></div>
+        <h2 style="font-size:1.1rem;"><a href="https://github.com/Ravi1317/sqlite-hybrid-search" target="_blank" rel="noopener noreferrer">Ravi1317/sqlite-hybrid-search</a></h2>
+        <p>Zero-dependency SQLite FTS5 BM25 + float32 vector cosine similarity + Reciprocal Rank Fusion engine with pytest suite and MRR@5 / nDCG@5 benchmark.</p>
+      </div>
+      <div class="post-card">
+        <div class="meta"><span class="badge">FastAPI · Kubernetes</span></div>
+        <h2 style="font-size:1.1rem;"><a href="https://github.com/Ravi1317/k8s-llm-semantic-cache" target="_blank" rel="noopener noreferrer">Ravi1317/k8s-llm-semantic-cache</a></h2>
+        <p>OpenAI-compatible FastAPI proxy with semantic caching, 60s sliding-window token-budget rate limiting, three-state circuit breaker, Prometheus metrics, and K8s YAML.</p>
+      </div>
+    </div>
+  </section>
+
+  </main>
+  <footer class="site-footer">
+    Written by <strong>Ravi Barfa</strong> · Backend, Python, Databases, Kubernetes &amp; Practical AI Systems ·
+    <a href="https://github.com/Ravi1317" target="_blank" rel="noopener noreferrer">github.com/Ravi1317</a>
+  </footer>
+</body>
+</html>

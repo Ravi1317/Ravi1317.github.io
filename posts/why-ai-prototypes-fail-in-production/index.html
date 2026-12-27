@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Why Most AI Prototypes Fail in Production Before They Ever Hit a Model Limit — Ravi Barfa</title>
+  <meta name="description" content="Most production AI failures come from unbudgeted latency, silent structured-output drift, uncached retry storms, and missing offline evaluations—not model intelligence." />
+  <link rel="stylesheet" href="../../styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="../../">Ravi Barfa · Engineering &amp; Technical Writing</a>
+      <nav>
+        <a href="../../">Articles</a>
+        <a href="https://github.com/Ravi1317" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    
+    <article class="post">
+      <div class="meta">
+        <span class="badge">Engineering Essay</span>
+        By <strong>Ravi Barfa</strong> · December 27, 2026 · 7 min read
+      </div>
+      <h1>Why Most AI Prototypes Fail in Production Before They Ever Hit a Model Limit</h1>
+      
+      <p>When an AI feature stalls between an impressive demo and a reliable production rollout, teams almost always blame the model first. They upgrade to a larger frontier model, rewrite the system prompt three times, or start discussing fine-tuning.</p>
+<p>In practice, most production AI failures have nothing to do with model intelligence. They fail for boring, classic systems-engineering reasons—latency budgets, broken data contracts, retry amplification, and missing offline evaluations—long before the underlying LLM hits a reasoning ceiling.</p>
+<p>If you have ever watched a clean notebook prototype collapse during its first week of real traffic, you have probably seen at least one of these four failure modes.</p>
+<hr />
+<h2>1. Unbudgeted End-to-End Latency Budgets</h2>
+<p>In a prototype, a 2.5-second LLM response feels magical. In a production request path, that LLM call is rarely alone.</p>
+<p>A typical &quot;simple&quot; production AI endpoint actually runs a chain:</p>
+<ol><li>Authenticate request and fetch user/tenant context from PostgreSQL (<code>30–80 ms</code>)</li><li>Embed the user query over an external API (<code>120–300 ms</code>)</li><li>Query a vector database or hybrid search index (<code>40–150 ms</code>)</li><li>Rerank candidate chunks (<code>150–400 ms</code>)</li><li>Call the LLM, possibly with one or two tool invocations (<code>1,800–4,500 ms</code>)</li><li>Validate and persist the output (<code>30–60 ms</code>)</li></ol>
+<p>Individually, every step looks reasonable on a median (<code>p50</code>) chart. Combined at <code>p95</code>, tail latencies stack up into 6–10 second stalls—past the threshold where users refresh the page, mobile clients time out, and upstream load balancers sever connections.</p>
+<p><strong>What works instead:</strong> Set a hard end-to-end latency budget before writing prompt code, and measure each stage separately. If your product needs a sub-2-second response, you cannot afford three sequential remote round-trips before the first token streams. Move retrieval closer to the application (for small-to-medium corpora, an embedded SQLite FTS5 + vector hybrid index serves queries in under 1 millisecond), parallelize independent lookups, and stream partial output whenever the UX allows it.</p>
+<hr />
+<h2>2. Silent Structured-Output Drift</h2>
+<p>Teams love using LLMs as glue between unstructured inputs and typed backend workflows—extracting invoices, routing support tickets, or generating SQL filters. The prototype passes 15 hand-picked examples, wraps the output in <code>json.loads()</code>, and ships.</p>
+<p>Two weeks later, the database starts filling up with subtle corruption:</p>
+<ul><li>A field documented as an integer arrives as <code>&quot;42&quot;</code> or <code>&quot;approximately 42&quot;</code>.</li><li>An enum value shifts from <code>&quot;high_priority&quot;</code> to <code>&quot;High Priority&quot;</code> after a minor provider model update.</li><li>An optional field starts getting hallucinated with placeholder strings like <code>&quot;N/A&quot;</code> or <code>&quot;unknown&quot;</code>, which downstream analytics treat as real categories.</li></ul>
+<p>Notice what did <em>not</em> happen: nothing threw an HTTP 500. <code>json.loads()</code> succeeded. The monitoring dashboard stayed green while downstream data quality quietly rotted.</p>
+<p><strong>What works instead:</strong> Treat LLM outputs like untrusted external user input—never like an internal microservice response. Enforce strict schema validation (Pydantic, JSON Schema, or provider-native constrained decoding) at the boundary, reject unknown enum values explicitly, and log every validation failure as a first-class metric. If a fallback parser quietly repairs malformed JSON without incrementing a counter, you are flying blind.</p>
+<hr />
+<h2>3. Uncached Retry Storms and Token-Budget Blindness</h2>
+<p>Every backend engineer knows you should retry transient HTTP <code>429</code> and <code>503</code> errors. When you bolt a naive retry loop onto an LLM client without caching or token budgeting, however, a minor upstream slowdown turns into a self-inflicted outage—and a surprise bill.</p>
+<p>Here is the exact sequence that catches teams off guard:</p>
+<ol><li>An upstream LLM provider experiences a brief latency spike.</li><li>Client timeouts fire at 10 seconds, even though the upstream model is still generating tokens for the original request.</li><li>Three retries per request multiply inbound traffic by 4x—all with identical or near-identical prompts.</li><li>Without a sliding-window token-budget rate limiter or circuit breaker, every pod keeps hammering the degraded upstream until rate limits cascade across <em>all</em> tenants, including high-priority traffic.</li></ol>
+<p>Worse, many AI workloads have heavy repetition: support bots answering the same billing question hundreds of times a day, internal search tools summarizing the same release notes, or CI bots reviewing identical boilerplate diffs. Paying full inference latency and token cost for every repeated prompt is pure waste.</p>
+<p><strong>What works instead:</strong> Put a thin, observable gateway in front of your LLM calls early:</p>
+<ul><li><strong>Exact and semantic caching</strong> with explicit TTLs for deterministic or low-temperature queries.</li><li><strong>Token-aware rate limiting</strong> (counting input + output tokens per sliding window, not just requests per minute, because one 32k-token prompt is not equivalent to a 200-token prompt).</li><li><strong>A three-state circuit breaker</strong> wired into readiness probes and graceful fallback paths so a degraded model provider doesn't take down the rest of your API.</li></ul>
+<hr />
+<h2>4. Missing Offline Retrieval and Prompt Evaluations</h2>
+<p>Ask a team how they know their latest prompt edit or chunking change improved production quality, and the honest answer is usually: <em>&quot;We tried five queries in staging and the answers looked better.&quot;</em></p>
+<p>In retrieval-augmented generation (RAG) and agentic systems, intuition is a terrible benchmark. Changing chunk overlap from 50 to 150 tokens might make one demo query look sharper while silently breaking exact error-code lookups across 30% of your real user queries. Switching from pure BM25 to pure dense embeddings often creates the exact same regression: semantic paraphrases improve, while exact identifiers like <code>ERR_TLS_CERT_ALTNAME_INVALID</code> or product SKUs fall off page one.</p>
+<p>Without a fast, repeatable offline evaluation suite, every change becomes a game of whack-a-mole.</p>
+<p><strong>What works instead:</strong> You do not need a complex MLOps platform to start evaluating properly. Start with 20 to 50 real production queries (including exact identifiers, paraphrases, and negative cases where the system <em>should</em> say &quot;I don't know&quot;), label the expected documents or structured outputs in a plain JSON file, and run standard information-retrieval metrics—<code>MRR@5</code>, <code>Recall@5</code>, and <code>nDCG@5</code>—in CI on every pull request.</p>
+<p>When your retrieval eval runs in under a second locally, engineers actually run it before merging. You immediately see whether hybrid search (combining lexical BM25 with vector similarity via Reciprocal Rank Fusion) genuinely beats single-mode search on <em>your</em> data—not on someone else's vendor benchmark.</p>
+<hr />
+<hr />
+<h2>A 15-Minute Production Readiness Audit</h2>
+<p>Before promoting any AI-backed feature from staging to production traffic, run through five quick checks with your team:</p>
+<ol><li><strong>Latency breakdown:</strong> Do you log separate timings for retrieval, embedding, LLM time-to-first-token, and post-processing? If not, you will not know which stage broke when <code>p95</code> spikes.</li><li><strong>Schema rejection test:</strong> Feed your parser a deliberately malformed LLM response (wrong field type, unknown enum, extra prose before the JSON object). Does it fail loudly and increment a metric, or silently write garbage?</li><li><strong>Timeout and retry math:</strong> Multiply your per-attempt timeout by <code>max_attempts</code>. If the product exceeds your gateway or browser timeout, your retries are only burning tokens for abandoned requests.</li><li><strong>Budget guardrails:</strong> What happens if a single misconfigured client sends 500 identical 8k-token prompts in one minute? Without caching and a sliding-window token budget, one bug can exhaust your shared quota for every user.</li><li><strong>Regression baseline:</strong> Can a new engineer run your retrieval and prompt eval suite locally in under ten seconds with one command? If evaluation requires manual spreadsheet grading, it will be skipped under deadline pressure.</li></ol>
+<p>None of these checks require a new model, a larger context window, or an expensive platform contract. They just apply standard backend engineering discipline to a probabilistic dependency.</p>
+<hr />
+<h2>Ship Boring Infrastructure Around Exciting Models</h2>
+<p>The uncomfortable truth about production AI engineering is that the LLM is usually the <em>least</em> predictable component in your stack, which means everything around it has to be <strong>more</strong> disciplined, not less.</p>
+<p>Before you swap models or spend a week tweaking prompt wording, audit the four systems fundamentals first:</p>
+<ol><li><strong>Measure stage-by-stage <code>p95</code> latency</strong> and eliminate unnecessary network hops.</li><li><strong>Validate every structured output</strong> against a strict schema and alert on parse or enum drift.</li><li><strong>Protect upstream quotas</strong> with caching, token-budget rate limiting, jittered retries, and circuit breakers.</li><li><strong>Gate retrieval and prompt changes</strong> on a fast, version-controlled offline eval suite.</li></ol>
+<p>Models improve every quarter on their own. The teams that win in production are the ones who build the boring, measurable engineering scaffolding that lets those models run reliably at scale.</p>
+      <hr />
+      <p class="meta"><a href="../../">← Back to all articles</a></p>
+    </article>
+  
+  </main>
+  <footer class="site-footer">
+    Written by <strong>Ravi Barfa</strong> · Backend, Python, Databases, Kubernetes &amp; Practical AI Systems ·
+    <a href="https://github.com/Ravi1317" target="_blank" rel="noopener noreferrer">github.com/Ravi1317</a>
+  </footer>
+</body>
+</html>

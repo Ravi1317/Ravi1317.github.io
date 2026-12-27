@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Building a Hybrid Search Engine in SQLite: Combining FTS5 BM25, Vector Cosine Similarity, and Reciprocal Rank Fusion in Python — Ravi Barfa</title>
+  <meta name="description" content="Build a zero-dependency embedded hybrid search engine in Python and SQLite combining FTS5 BM25, float32 vector cosine similarity, and Reciprocal Rank Fusion—complete with an offline MRR@5 and nDCG@5 evaluation harness." />
+  <link rel="stylesheet" href="../../styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="../../">Ravi Barfa · Engineering &amp; Technical Writing</a>
+      <nav>
+        <a href="../../">Articles</a>
+        <a href="https://github.com/Ravi1317" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    
+    <article class="post">
+      <div class="meta">
+        <span class="badge">Step-by-Step Tutorial</span>
+        By <strong>Ravi Barfa</strong> · December 27, 2026 · 12 min read
+      </div>
+      <h1>Building a Hybrid Search Engine in SQLite: Combining FTS5 BM25, Vector Cosine Similarity, and Reciprocal Rank Fusion in Python</h1>
+      <div class="repo-banner"><strong>Verified Code &amp; Benchmark Repository:</strong> <a href="https://github.com/Ravi1317/sqlite-hybrid-search" target="_blank" rel="noopener noreferrer">https://github.com/Ravi1317/sqlite-hybrid-search</a></div>
+      <p>When engineering teams add search to internal runbooks, developer documentation, or RAG pipelines, they usually hit the same fork in the road: stick with keyword search or stand up a dedicated vector database.</p>
+<p>Both single-mode approaches fail in predictable ways:</p>
+<ul><li><strong>Pure keyword search (BM25)</strong> nails exact identifiers like <code>ERR_TLS_CERT_ALTNAME_INVALID</code>, <code>pg_stat_statements</code>, or <code>SQLITE_BUSY</code>, but misses paraphrases when users describe symptoms instead of memorizing terminology (for example, searching <em>&quot;too many open database sockets from scaled app servers&quot;</em> when the runbook talks about <em>&quot;Postgres Connection Pool Exhaustion with PgBouncer&quot;</em>).</li><li><strong>Pure vector search</strong> captures semantic intent well, but blurs rare identifiers, error codes, and config flags—and adds an extra stateful service to operate, back up, and keep in sync with your primary store.</li></ul>
+<p>For small-to-medium corpora (hundreds to tens of thousands of documents), you do not need a separate search cluster to get hybrid retrieval. Python's standard library ships with <strong>SQLite and its FTS5 full-text engine</strong>, and a compact <code>float32</code> BLOB table lets you store normalized embeddings in the exact same ACID-transactional <code>.db</code> file.</p>
+<p>In this tutorial, you will build a zero-dependency hybrid search engine in Python that combines:</p>
+<ol><li><strong>SQLite FTS5 with weighted BM25</strong> kept automatically synchronized via SQL triggers.</li><li><strong>Compact <code>float32</code> vector storage and cosine similarity</strong> behind a pluggable <code>EmbeddingProvider</code> protocol (with both a deterministic offline embedder and a drop-in Ollama provider).</li><li><strong>Weighted Reciprocal Rank Fusion (RRF)</strong> to merge lexical and semantic rankings without fragile score-normalization hacks.</li><li><strong>An offline evaluation harness</strong> computing <strong>MRR@5</strong>, <strong>Recall@5</strong>, and <strong>nDCG@5</strong> so you can verify with real numbers that hybrid search beats both baselines.</li></ol>
+<hr />
+<h2>Prerequisites</h2>
+<ul><li><strong>Python 3.11+</strong> (tested on Python 3.14.7 with SQLite 3.46.1 and FTS5 enabled)</li><li><strong><code>pytest</code></strong> for running the automated test suite (no third-party runtime dependencies required)</li></ul>
+<p>Verify your Python build includes SQLite FTS5:</p>
+<pre class="code-block"><div class="code-lang">bash</div><code>python3 -c &quot;import sqlite3; con = sqlite3.connect(':memory:'); con.execute('CREATE VIRTUAL TABLE t USING fts5(title, body)'); print('SQLite:', sqlite3.sqlite_version, 'FTS5: OK')&quot;</code></pre>
+<p>Expected output:</p>
+<pre class="code-block"><div class="code-lang">text</div><code>SQLite: 3.46.1 FTS5: OK</code></pre>
+<hr />
+<h2>Project Layout</h2>
+<p>Create the following directory structure:</p>
+<pre class="code-block"><div class="code-lang">text</div><code>sqlite-hybrid-search/
+├── pyproject.toml
+├── hybrid_search/
+│   ├── __init__.py
+│   ├── embeddings.py       # EmbeddingProvider protocol, float32 packing, local &amp; Ollama embedders
+│   ├── store.py            # SQLite schema, FTS5 triggers, BM25, vector, and RRF search
+│   ├── evaluation.py       # Offline MRR@k, Recall@k, nDCG@k, and latency evaluator
+│   └── sample_corpus.py    # 20-doc engineering runbook corpus + 12 labeled benchmark queries
+├── scripts/
+│   └── run_benchmark.py    # End-to-end CLI demo and benchmark table
+└── tests/
+    └── test_hybrid_search.py</code></pre>
+<hr />
+<h2>Step 1: Design a Pluggable Embedding Layer and Compact <code>float32</code> Storage</h2>
+<p>Storing embeddings as JSON text in SQLite wastes space and CPU cycles on parsing. A 128-dimensional <code>float32</code> vector packs into <strong>512 bytes</strong> (<code>128 * 4</code>) using Python's <code>struct</code> module; a 768-dimensional production vector (such as <code>nomic-embed-text</code>) packs into just <strong>3 KB</strong>.</p>
+<p>Even better, if every vector is <strong>L2-normalized</strong> at write time, cosine similarity reduces to a simple dot product at query time:</p>
+<p>$$\cos(a, b) = \frac{a \cdot b}{\|a\|\|b\|} = a \cdot b \quad \text{when } \|a\| = \|b\| = 1$$</p>
+<p>Create <code>hybrid_search/embeddings.py</code>:</p>
+<pre class="code-block"><div class="code-lang">python</div><code>from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import struct
+import urllib.request
+from collections.abc import Sequence
+from typing import Protocol
+
+TOKEN_RE = re.compile(r&quot;[a-z0-9_]+&quot;)
+
+class EmbeddingProvider(Protocol):
+    &quot;&quot;&quot;Pluggable embedding interface for local or remote models.&quot;&quot;&quot;
+
+    @property
+    def model_name(self) -&gt; str: ...
+
+    @property
+    def dimensions(self) -&gt; int: ...
+
+    def embed(self, texts: Sequence[str]) -&gt; list[list[float]]: ...
+
+
+def l2_normalize(vector: Sequence[float]) -&gt; list[float]:
+    norm = math.sqrt(sum(v * v for v in vector))
+    if norm == 0.0:
+        return [0.0 for _ in vector]
+    return [v / norm for v in vector]
+
+
+def pack_vector(vector: Sequence[float]) -&gt; bytes:
+    &quot;&quot;&quot;Pack a float sequence into compact little-endian float32 bytes.&quot;&quot;&quot;
+    return struct.pack(f&quot;&lt;{len(vector)}f&quot;, *vector)
+
+
+def unpack_vector(blob: bytes) -&gt; tuple[float, ...]:
+    &quot;&quot;&quot;Unpack little-endian float32 bytes back into floats.&quot;&quot;&quot;
+    count = len(blob) // 4
+    return struct.unpack(f&quot;&lt;{count}f&quot;, blob)
+
+
+def cosine_similarity(a: Sequence[float], b: Sequence[float]) -&gt; float:
+    &quot;&quot;&quot;Cosine similarity for L2-normalized vectors (reduces to dot product).&quot;&quot;&quot;
+    return sum(x * y for x, y in zip(a, b, strict=True))</code></pre>
+<p>To keep our tests fast, deterministic, and 100% offline with zero API keys, <code>hybrid_search/embeddings.py</code> includes <code>LocalConceptEmbedder</code> (128 dimensions combining 16 orthogonal engineering-domain concept axes with 112 hashed token and character 3-gram axes) alongside <code>OllamaEmbeddingProvider</code>, which talks to a local Ollama instance using only <code>urllib.request</code>:</p>
+<pre class="code-block"><div class="code-lang">python</div><code>class OllamaEmbeddingProvider:
+    &quot;&quot;&quot;Drop-in production embedder using a local Ollama server (no third-party deps).&quot;&quot;&quot;
+
+    def __init__(
+        self,
+        model: str = &quot;nomic-embed-text&quot;,
+        base_url: str = &quot;http://localhost:11434&quot;,
+        dims: int = 768,
+        timeout_s: float = 30.0,
+    ) -&gt; None:
+        self._model = model
+        self._base_url = base_url.rstrip(&quot;/&quot;)
+        self._dims = dims
+        self._timeout_s = timeout_s
+
+    @property
+    def model_name(self) -&gt; str:
+        return f&quot;ollama:{self._model}&quot;
+
+    @property
+    def dimensions(self) -&gt; int:
+        return self._dims
+
+    def embed(self, texts: Sequence[str]) -&gt; list[list[float]]:
+        payload = json.dumps({&quot;model&quot;: self._model, &quot;input&quot;: list(texts)}).encode(&quot;utf-8&quot;)
+        req = urllib.request.Request(
+            f&quot;{self._base_url}/api/embed&quot;,
+            data=payload,
+            headers={&quot;Content-Type&quot;: &quot;application/json&quot;},
+            method=&quot;POST&quot;,
+        )
+        with urllib.request.urlopen(req, timeout=self._timeout_s) as resp:
+            data = json.loads(resp.read().decode(&quot;utf-8&quot;))
+        return [l2_normalize(v) for v in data[&quot;embeddings&quot;]]</code></pre>
+<p>Because the database stores <code>model</code> alongside each embedding BLOB, you can safely swap <code>LocalConceptEmbedder</code> for <code>OllamaEmbeddingProvider</code> or OpenAI's <code>text-embedding-3-small</code> without mixing incompatible vector spaces.</p>
+<hr />
+<h2>Step 2: Build the SQLite Schema with Synchronized FTS5 Triggers</h2>
+<p>A common source of subtle bugs in search systems is <strong>index drift</strong>: a document gets updated or deleted, but the full-text index or vector table still serves stale hits.</p>
+<p>SQLite solves this cleanly with <strong>external-content FTS5 tables</strong>, <code>AFTER INSERT / UPDATE / DELETE</code> triggers, and <code>ON DELETE CASCADE</code> foreign keys. Everything happens inside a single transaction:</p>
+<pre class="code-block"><div class="code-lang">sql</div><code>PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS documents (
+    rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    tags TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
+    title,
+    body,
+    tags,
+    content='documents',
+    content_rowid='rowid',
+    tokenize='porter unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS documents_ai AFTER INSERT ON documents BEGIN
+    INSERT INTO documents_fts(rowid, title, body, tags)
+    VALUES (new.rowid, new.title, new.body, new.tags);
+END;
+
+CREATE TRIGGER IF NOT EXISTS documents_ad AFTER DELETE ON documents BEGIN
+    INSERT INTO documents_fts(documents_fts, rowid, title, body, tags)
+    VALUES ('delete', old.rowid, old.title, old.body, old.tags);
+END;
+
+CREATE TRIGGER IF NOT EXISTS documents_au AFTER UPDATE ON documents BEGIN
+    INSERT INTO documents_fts(documents_fts, rowid, title, body, tags)
+    VALUES ('delete', old.rowid, old.title, old.body, old.tags);
+    INSERT INTO documents_fts(rowid, title, body, tags)
+    VALUES (new.rowid, new.title, new.body, new.tags);
+END;
+
+CREATE TABLE IF NOT EXISTS document_embeddings (
+    doc_rowid INTEGER PRIMARY KEY REFERENCES documents(rowid) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    dims INTEGER NOT NULL,
+    vector BLOB NOT NULL
+);</code></pre>
+<p>Three details matter in production here:</p>
+<ol><li><strong><code>PRAGMA journal_mode = WAL</code></strong> enables concurrent readers alongside a writer, avoiding unnecessary <code>SQLITE_BUSY</code> stalls during indexing.</li><li><strong><code>content='documents'</code></strong> avoids storing a second copy of your full document text inside FTS5—only the inverted index lives in <code>documents_fts</code>.</li><li><strong><code>tokenize='porter unicode61'</code></strong> applies English Porter stemming (<em>connecting</em> / <em>connections</em> / <em>connection</em>) while preserving underscore identifiers like <code>ERR_TLS_CERT_ALTNAME_INVALID</code>.</li></ol>
+<hr />
+<h2>Step 3: Sanitize User Queries for FTS5 and Weight BM25 Columns</h2>
+<p>Raw user queries frequently break FTS5 <code>MATCH</code> syntax. Passing <code>HTTP/2: 429 (too-many)</code> directly to <code>MATCH</code> raises <code>sqlite3.OperationalError</code> because FTS5 interprets <code>-</code> as a <code>NOT</code> operator and <code>:</code> as a column filter.</p>
+<p>In <code>hybrid_search/store.py</code>, extract safe tokens and quote each one explicitly:</p>
+<pre class="code-block"><div class="code-lang">python</div><code>FTS_TOKEN_RE = re.compile(r&quot;[A-Za-z0-9_]+(?:[-.:/][A-Za-z0-9_]+)*&quot;)
+
+def sanitize_fts_query(raw_query: str) -&gt; str:
+    &quot;&quot;&quot;Convert arbitrary user input into a safe FTS5 MATCH expression.&quot;&quot;&quot;
+    tokens = FTS_TOKEN_RE.findall(raw_query.strip())
+    if not tokens:
+        return &quot;&quot;
+    quoted = [f'&quot;{tok.replace(chr(34), &quot;&quot;)}&quot;' for tok in tokens]
+    return &quot; OR &quot;.join(quoted)</code></pre>
+<p>When querying FTS5, pass column weights to <code>bm25(documents_fts, 3.0, 1.0, 2.0)</code> so matches in <code>title</code> (3.0) and <code>tags</code> (2.0) outrank incidental mentions in <code>body</code> (1.0). Remember that SQLite's <code>bm25()</code> returns <strong>negative</strong> numbers where more negative values represent better matches, so we <code>ORDER BY raw_bm25 ASC</code> and negate the score for readability:</p>
+<pre class="code-block"><div class="code-lang">python</div><code>rows = self.conn.execute(
+    f&quot;&quot;&quot;
+    SELECT
+        d.doc_id,
+        d.title,
+        d.tags,
+        bm25(documents_fts, 3.0, 1.0, 2.0) AS raw_bm25,
+        snippet(documents_fts, 1, '[', ']', '...', 14) AS snippet
+    FROM documents_fts
+    JOIN documents d ON d.rowid = documents_fts.rowid
+    WHERE documents_fts MATCH ?
+    {tag_clause}
+    ORDER BY raw_bm25 ASC
+    LIMIT ?
+    &quot;&quot;&quot;,
+    params,
+).fetchall()</code></pre>
+<hr />
+<h2>Step 4: Combine BM25 and Vector Rankings with Reciprocal Rank Fusion (RRF)</h2>
+<p>Why not simply normalize BM25 scores and cosine similarities to <code>[0, 1]</code> and average them?</p>
+<p>Because BM25 scores are <strong>unbounded</strong> and vary wildly by query length and document frequency, whereas cosine similarities cluster tightly (often between <code>0.55</code> and <code>0.85</code>). Min-max normalizing a small candidate list amplifies noise whenever one retriever returns weak matches.</p>
+<p><strong>Reciprocal Rank Fusion (RRF)</strong> sidesteps raw score calibration entirely by fusing only each document's <strong>rank position</strong>:</p>
+<p>$$\text{RRF}(d) = \frac{w_{\text{bm25}}}{k + \text{rank}_{\text{bm25}}(d)} + \frac{w_{\text{vec}}}{k + \text{rank}_{\text{vec}}(d)}$$</p>
+<p>With the standard smoothing constant $k = 60$:</p>
+<ul><li>A document ranked <strong>#1 by both</strong> retrievers scores $\frac{1}{61} + \frac{1}{61} \approx 0.0328$.</li><li>A document ranked <strong>#1 by vector and #2 by BM25</strong> scores $\frac{1}{61} + \frac{1}{62} \approx 0.0325$.</li><li>A document ranked <strong>#1 by only one</strong> retriever and missed by the other scores $\frac{1}{61} \approx 0.0164$, so consensus hits naturally float to the top while single-mode exact matches still surface cleanly.</li></ul>
+<p>Here is the complete <code>search_hybrid</code> implementation in <code>hybrid_search/store.py</code>:</p>
+<pre class="code-block"><div class="code-lang">python</div><code>def search_hybrid(
+    self,
+    query: str,
+    limit: int = 10,
+    rrf_k: int = 60,
+    bm25_weight: float = 1.0,
+    vector_weight: float = 1.0,
+    candidate_pool: int = 30,
+    tag_filter: str | None = None,
+) -&gt; list[SearchResult]:
+    &quot;&quot;&quot;Fuse FTS5 BM25 and vector rankings with weighted Reciprocal Rank Fusion.&quot;&quot;&quot;
+    pool = max(limit, candidate_pool)
+    bm25_hits = self.search_bm25(query, limit=pool, tag_filter=tag_filter)
+    vec_hits = self.search_vector(query, limit=pool, tag_filter=tag_filter)
+
+    merged: dict[str, SearchResult] = {}
+
+    for hit in bm25_hits:
+        assert hit.bm25_rank is not None
+        rrf_part = bm25_weight / (rrf_k + hit.bm25_rank)
+        merged[hit.doc_id] = SearchResult(
+            doc_id=hit.doc_id,
+            title=hit.title,
+            score=rrf_part,
+            bm25_rank=hit.bm25_rank,
+            bm25_score=hit.bm25_score,
+            snippet=hit.snippet,
+            tags=hit.tags,
+        )
+
+    for hit in vec_hits:
+        assert hit.vector_rank is not None
+        rrf_part = vector_weight / (rrf_k + hit.vector_rank)
+        if hit.doc_id in merged:
+            existing = merged[hit.doc_id]
+            existing.score += rrf_part
+            existing.vector_rank = hit.vector_rank
+            existing.vector_score = hit.vector_score
+        else:
+            merged[hit.doc_id] = SearchResult(
+                doc_id=hit.doc_id,
+                title=hit.title,
+                score=rrf_part,
+                vector_rank=hit.vector_rank,
+                vector_score=hit.vector_score,
+                snippet=hit.snippet,
+                tags=hit.tags,
+            )
+
+    ranked = sorted(
+        merged.values(),
+        key=lambda r: (r.score, r.bm25_score or 0.0, r.vector_score or 0.0),
+        reverse=True,
+    )
+    return ranked[:limit]</code></pre>
+<p>Notice the <code>tag_filter</code> parameter: pushing metadata filters down into both <code>search_bm25</code> and <code>search_vector</code> <strong>before</strong> fusion ensures you never lose relevant results to post-filtering truncation.</p>
+<hr />
+<h2>Step 5: Verify Behavior with Automated Tests and an Offline Benchmark</h2>
+<p>Never ship a search change based on vibes alone. <code>hybrid_search/evaluation.py</code> computes three standard information-retrieval metrics across a labeled query set:</p>
+<ul><li><strong>MRR@5 (Mean Reciprocal Rank):</strong> How high the first relevant document appears (<code>1.0</code> means rank #1 on every query).</li><li><strong>Recall@5:</strong> Fraction of relevant documents found in the top 5.</li><li><strong>nDCG@5 (Normalized Discounted Cumulative Gain):</strong> Rewards placing relevant hits near the top with logarithmic position discounting.</li></ul>
+<p>Run the test suite and benchmark script:</p>
+<pre class="code-block"><div class="code-lang">bash</div><code>uv venv .venv
+uv pip install --python .venv/bin/python pytest
+.venv/bin/pytest -v
+PYTHONPATH=. .venv/bin/python scripts/run_benchmark.py</code></pre>
+<h3>Verified Test Output</h3>
+<pre class="code-block"><div class="code-lang">text</div><code>============================= test session starts ==============================
+platform linux -- Python 3.14.7, pytest-9.2.0, pluggy-1.7.0
+collected 8 items
+
+tests/test_hybrid_search.py::test_pack_and_unpack_float32_roundtrip PASSED [ 12%]
+tests/test_hybrid_search.py::test_sanitize_fts_query_handles_special_chars PASSED [ 25%]
+tests/test_hybrid_search.py::test_fts5_triggers_sync_insert_update_delete PASSED [ 37%]
+tests/test_hybrid_search.py::test_bm25_excels_on_exact_error_codes PASSED [ 50%]
+tests/test_hybrid_search.py::test_vector_excels_on_semantic_paraphrase PASSED [ 62%]
+tests/test_hybrid_search.py::test_hybrid_rrf_outperforms_single_modes_on_eval_suite PASSED [ 75%]
+tests/test_hybrid_search.py::test_tag_filter_scopes_all_search_modes PASSED [ 87%]
+tests/test_hybrid_search.py::test_persistence_across_reopen PASSED       [100%]
+
+============================== 8 passed in 0.08s ===============================</code></pre>
+<h3>Verified Benchmark Output</h3>
+<pre class="code-block"><div class="code-lang">text</div><code>Indexed 20 documents into knowledge_base.db (72.0 KB, 128-dim float32 vectors)
+
+=== Side-by-Side Top-1 Comparison ===
+[Exact identifier] Query: 'ERR_TLS_CERT_ALTNAME_INVALID'
+  BM25   -&gt; node-tls-altname
+  Vector -&gt; node-tls-altname
+  Hybrid -&gt; node-tls-altname (rrf=0.0328, bm25_rank=1, vec_rank=1)
+[Semantic paraphrase] Query: 'too many open database sockets from scaled app servers'
+  BM25   -&gt; http-429-token-bucket
+  Vector -&gt; pg-pool-exhausted
+  Hybrid -&gt; pg-pool-exhausted (rrf=0.0325, bm25_rank=2, vec_rank=1)
+[Mixed intent] Query: 'kubernetes external hostname lookup slow coredns'
+  BM25   -&gt; k8s-coredns-ndots
+  Vector -&gt; k8s-coredns-ndots
+  Hybrid -&gt; k8s-coredns-ndots (rrf=0.0328, bm25_rank=1, vec_rank=1)
+
+=== Offline Retrieval Benchmark (12 queries, k=5, rrf_k=60) ===
+Mode          MRR@5   Recall@5   nDCG@5   Avg Latency
+-------------------------------------------------------
+bm25         0.9583     1.0000   0.9692      0.150 ms
+vector       0.9583     1.0000   0.9692      0.212 ms
+hybrid       1.0000     1.0000   1.0000      0.428 ms
+
+=== Breakdown by Query Category (MRR@5) ===
+Category                   BM25   Vector   Hybrid
+--------------------------------------------------
+exact_identifier         1.0000   1.0000   1.0000
+semantic_paraphrase      0.8750   0.8750   1.0000
+mixed_intent             1.0000   1.0000   1.0000</code></pre>
+<p>Look closely at the semantic paraphrase query (<em>&quot;too many open database sockets from scaled app servers&quot;</em>):</p>
+<ul><li><strong>BM25 ranked <code>http-429-token-bucket</code> #1</strong> because the phrase <em>&quot;Too Many&quot;</em> matched <em>&quot;HTTP 429 Too Many Requests&quot;</em>, pushing the real answer (<code>pg-pool-exhausted</code>) down to rank #2.</li><li><strong>Vector search ranked <code>pg-pool-exhausted</code> #1</strong> via semantic similarity.</li><li><strong>Hybrid RRF fused both signals</strong> (<code>bm25_rank=2</code>, <code>vec_rank=1</code>, <code>rrf=0.0325</code>) to return <code>pg-pool-exhausted</code> at #1 and lifted overall <strong>MRR@5 from <code>0.9583</code> to <code>1.0000</code></strong> at just <strong><code>0.428 ms</code></strong> average query latency—all inside a single <strong>72.0 KB</strong> SQLite file.</li></ul>
+<hr />
+<h2>Production Scaling Notes: When to Keep This vs. Upgrade</h2>
+<p>This pure-Python SQLite design is intentionally simple, portable, and fast up to roughly <strong>10,000–25,000 documents</strong> (or more when pre-filtered by tenant/tag). Keep these operational thresholds in mind as your corpus grows:</p>
+<ol><li><strong>Vector scan CPU budget:</strong> Exact brute-force dot products in pure Python take sub-millisecond time for hundreds of rows, ~10–30 ms around 10k rows (128–384 dims), and start to slow down above ~25k rows. At that point, swap the Python loop for <strong>NumPy matrix multiplication</strong> or the <strong><code>sqlite-vec</code></strong> extension—without changing your schema or RRF logic.</li><li><strong>WAL file growth:</strong> In WAL mode, a long-running read transaction can block automatic checkpoints and grow the <code>-wal</code> file. Keep read transactions short and periodically run <code>PRAGMA wal_checkpoint(TRUNCATE)</code> during maintenance windows (as <code>scripts/run_benchmark.py</code> does before measuring database size).</li><li><strong>Model upgrades:</strong> Because <code>document_embeddings</code> records <code>model</code> and <code>dims</code>, you can backfill embeddings for a new model (e.g., switching from <code>nomic-embed-text</code> to <code>bge-m3</code>) in the background and flip the query filter only after re-indexing completes.</li><li><strong>Tuning <code>bm25_weight</code> and <code>vector_weight</code>:</strong> For code-heavy developer docs with lots of CLI flags and error codes, try <code>bm25_weight=1.2, vector_weight=1.0</code>. For customer support FAQs written in natural language, lean slightly toward <code>vector_weight=1.2</code>. Always validate weight changes against your offline <code>EVAL_CASES</code> benchmark before deploying.</li></ol>
+<hr />
+<h2>Conclusion</h2>
+<p>You now have a working, ACID-safe hybrid search engine in a single SQLite file—combining FTS5 BM25, L2-normalized <code>float32</code> vector similarity, and Reciprocal Rank Fusion—plus an automated test suite and MRR/nDCG evaluation harness. Before introducing another distributed database to your stack, measure your real queries against an embedded hybrid baseline like this one; you may be surprised how far SQLite takes you.</p>
+      <hr />
+      <p class="meta"><a href="../../">← Back to all articles</a></p>
+    </article>
+  
+  </main>
+  <footer class="site-footer">
+    Written by <strong>Ravi Barfa</strong> · Backend, Python, Databases, Kubernetes &amp; Practical AI Systems ·
+    <a href="https://github.com/Ravi1317" target="_blank" rel="noopener noreferrer">github.com/Ravi1317</a>
+  </footer>
+</body>
+</html>
