@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Privacy Policy — InvoiceSheet Pro by Corewell Studio</title>
+  <link rel="icon" type="image/png" href="icon-32.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="logo" href="index.html">
+        <span class="logo-badge">IS</span>
+        <span>InvoiceSheet Pro</span>
+      </a>
+      <nav class="nav-links">
+        <a href="index.html">Home</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="terms.html">Terms</a>
+        <a href="support.html">Support</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="legal-box">
+      <h1>Privacy Policy</h1>
+      <p><strong>Effective Date:</strong> December 27, 2026<br>
+      <strong>Developer:</strong> Corewell Studio (Ravi Barfa)<br>
+      <strong>Contact:</strong> <a href="mailto:corewellstudio.apps@gmail.com">corewellstudio.apps@gmail.com</a></p>
+
+      <h2>1. Zero External Spreadsheet Data Collection</h2>
+      <p>InvoiceSheet Pro is built with a strict privacy-first architecture. All invoice calculations, GST/VAT tax splits, workspace generation, KPI summaries, and overdue aging reports execute natively inside Google Apps Script on Google's infrastructure. <strong>We never read, transmit, store, log, or sell your spreadsheet contents, client details, or financial records on any external server.</strong></p>
+
+      <h2>2. Google OAuth Scopes Used &amp; Why</h2>
+      <p>InvoiceSheet Pro requests only the minimum non-restricted Google Workspace scopes required to operate:</p>
+      <table class="scope-table">
+        <thead>
+          <tr>
+            <th>OAuth Scope</th>
+            <th>Purpose</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>https://www.googleapis.com/auth/spreadsheets.currentonly</code></td>
+            <td>Reads and writes tabs (Clients, Invoices, Invoice Preview, Aging Report) exclusively inside the single active spreadsheet where you open InvoiceSheet Pro. Cannot access any other spreadsheet or Google Drive file.</td>
+          </tr>
+          <tr>
+            <td><code>https://www.googleapis.com/auth/script.container.ui</code></td>
+            <td>Displays the InvoiceSheet Pro sidebar and menu inside Google Sheets.</td>
+          </tr>
+          <tr>
+            <td><code>https://www.googleapis.com/auth/script.external_request</code></td>
+            <td>Used solely to verify optional Pro license keys against Gumroad's official API (<code>https://api.gumroad.com/v2/licenses/verify</code>) when you activate or re-verify a paid license.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>3. Data Stored Locally in Your Google Account</h2>
+      <p>InvoiceSheet Pro stores lightweight preferences inside Google Apps Script's user-scoped <code>PropertiesService.getUserProperties()</code>, which belongs strictly to your Google account and is inaccessible to other users or Corewell Studio:</p>
+      <ul>
+        <li>Your saved Business Profile settings (company name, address, tax mode, payment notes).</li>
+        <li>Your monthly free-tier document counter (<code>YYYY-MM</code>).</li>
+        <li>Your optional Gumroad Pro license key and 24-hour verification timestamp.</li>
+      </ul>
+
+      <h2>4. Third-Party License Verification (Gumroad)</h2>
+      <p>If you purchase an optional Pro license on Gumroad and enter your license key in the sidebar, InvoiceSheet Pro sends only your license key and our Gumroad product ID to <code>https://api.gumroad.com/v2/licenses/verify</code> to confirm active license status. No spreadsheet data is ever included in that request.</p>
+
+      <h2>5. Google API Services User Data Policy (Limited Use)</h2>
+      <p>InvoiceSheet Pro's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener">Google API Services User Data Policy</a>, including the Limited Use requirements. We do not use Google Workspace data to train AI/ML models, serve advertisements, or build user profiles.</p>
+
+      <h2>6. Data Retention &amp; Deletion</h2>
+      <p>Because Corewell Studio does not store your spreadsheet data on external servers, uninstalling InvoiceSheet Pro from Google Workspace Marketplace immediately revokes access. You can also remove any saved license key or business profile directly from the sidebar at any time.</p>
+
+      <h2>7. Contact</h2>
+      <p>For privacy inquiries, email <a href="mailto:corewellstudio.apps@gmail.com">corewellstudio.apps@gmail.com</a>.</p>
+    </div>
+  </main>
+
+  <footer>
+    <div class="container footer-row">
+      <div>© 2026 Corewell Studio.</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="terms.html">Terms</a>
+        <a href="support.html">Support</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
