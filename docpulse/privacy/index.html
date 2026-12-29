@@ -1,0 +1,24 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Privacy Policy — DocPulse</title><meta name="description" content="Privacy Policy — DocPulse for DocPulse, a Confluence Cloud app by Corewell Studio."><style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.65;color:#172b4d}h1{font-size:1.8rem}h2{margin-top:2rem;font-size:1.25rem}code{background:#f4f5f7;padding:2px 5px;border-radius:4px}a{color:#0052cc}nav a{margin-right:16px}footer{margin-top:48px;border-top:1px solid #dfe1e6;padding-top:16px;font-size:.9rem;color:#5e6c84}</style></head><body><nav><a href="/docpulse/">DocPulse</a><a href="/docpulse/privacy/">Privacy</a><a href="/docpulse/terms/">Terms</a><a href="/docpulse/support/">Support</a></nav><main><h1>Privacy Policy — DocPulse (Corewell Studio)</h1>
+<p><strong>Effective Date:</strong> December 27, 2026<br><strong>Vendor:</strong> Corewell Studio (Ravi Barfa, Jodhpur, Rajasthan, India)<br><strong>Contact:</strong> <a href="mailto:corewellstudio.apps@gmail.com">corewellstudio.apps@gmail.com</a></p>
+<h2>1. Zero-Egress &quot;Runs on Atlassian&quot; Architecture</h2>
+<p>DocPulse is built 100% on <strong>Atlassian Forge</strong>. The app runs entirely inside Atlassian&#39;s cloud infrastructure and makes <strong>zero external network requests</strong> to Corewell Studio or any third-party servers.</p>
+<h2>2. Data We Access</h2>
+<p>When a user runs a Space Audit in Confluence Cloud, DocPulse uses Atlassian&#39;s official OAuth 2.0 scopes (<code>asUser()</code>) to read:</p>
+<ul>
+<li>Confluence space metadata (space key, space ID, space name)</li>
+<li>Page metadata (page ID, title, status, author/owner ID, creation/update timestamps, labels, web URL)</li>
+<li>Page storage body length (computed in memory inside Atlassian Forge to detect stub pages; <strong>page body content is never stored or transmitted outside Atlassian</strong>)</li>
+</ul>
+<p>When a user clicks <strong>Flag for Review</strong> or <strong>Bulk Flag Stale Pages</strong>, DocPulse writes the user&#39;s configured review label (e.g., <code>needs-review</code>) to the selected page(s) using the user&#39;s own Confluence permissions.</p>
+<h2>3. Data Storage &amp; Retention</h2>
+<p>DocPulse stores only minimal, non-PII configuration and aggregate metrics inside <strong>Atlassian Forge Key-Value Storage</strong> (hosted by Atlassian within your Atlassian Cloud boundary):</p>
+<ul>
+<li>Per-space freshness policy settings (day thresholds, stub character threshold, review label name, exempt label names)</li>
+<li>Up to 10 aggregate audit snapshots per space (timestamp, total pages scanned, health score, grade, stale/critical counts, AI readiness %)</li>
+</ul>
+<p>No page body content, no personal emails, and no user credentials are stored. All Forge storage data is automatically deleted by Atlassian when the app is uninstalled.</p>
+<h2>4. Subprocessors &amp; Third-Party Sharing</h2>
+<p>Corewell Studio uses <strong>no external subprocessors</strong> for DocPulse runtime data. We do not sell, rent, or share any customer data with third parties.</p>
+<h2>5. Contact &amp; Data Requests</h2>
+<p>For privacy, security, GDPR, or deletion inquiries, contact <strong><a href="mailto:corewellstudio.apps@gmail.com">corewellstudio.apps@gmail.com</a></strong>.</p>
+</main><footer>© 2026 Corewell Studio · <a href="mailto:corewellstudio.apps@gmail.com">corewellstudio.apps@gmail.com</a></footer></body></html>

@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Support — DocPulse</title><meta name="description" content="Support — DocPulse for DocPulse, a Confluence Cloud app by Corewell Studio."><style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.65;color:#172b4d}h1{font-size:1.8rem}h2{margin-top:2rem;font-size:1.25rem}code{background:#f4f5f7;padding:2px 5px;border-radius:4px}a{color:#0052cc}nav a{margin-right:16px}footer{margin-top:48px;border-top:1px solid #dfe1e6;padding-top:16px;font-size:.9rem;color:#5e6c84}</style></head><body><nav><a href="/docpulse/">DocPulse</a><a href="/docpulse/privacy/">Privacy</a><a href="/docpulse/terms/">Terms</a><a href="/docpulse/support/">Support</a></nav><main><h1>Support &amp; SLA — DocPulse (Corewell Studio)</h1>
+<ul>
+<li><strong>Support Email:</strong> <a href="mailto:corewellstudio.apps@gmail.com">corewellstudio.apps@gmail.com</a></li>
+<li><strong>Support Hours:</strong> Monday – Friday, 9:00 AM – 6:00 PM IST (UTC+5:30)</li>
+<li><strong>Target First Response:</strong> Within 1–2 business days</li>
+</ul>
+<h2>Common Questions</h2>
+<ol>
+<li><strong>Does DocPulse send any of our Confluence data outside Atlassian?</strong><br>No. DocPulse has zero external egress permissions in <code>manifest.yml</code> and runs 100% inside Atlassian Forge.</li>
+<li><strong>Why did a user get a permission error when tagging a page?</strong><br>DocPulse executes all Confluence REST API requests as the logged-in user (<code>api.asUser()</code>). Users need edit/label permission in that space to apply the <code>needs-review</code> label.</li>
+<li><strong>How do we exempt timeless policies from being marked stale?</strong><br>Add the <code>evergreen</code> (or <code>archive-exempt</code>) label to those pages, or customize the exempt labels list under <strong>Policy Settings</strong>.</li>
+</ol>
+</main><footer>© 2026 Corewell Studio · <a href="mailto:corewellstudio.apps@gmail.com">corewellstudio.apps@gmail.com</a></footer></body></html>
