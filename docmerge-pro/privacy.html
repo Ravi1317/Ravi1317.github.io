@@ -25,31 +25,35 @@
       <p><strong>Effective Date:</strong> December 28, 2026 &nbsp;|&nbsp; <strong>Developer:</strong> Corewell Studio (Ravi Barfa)</p>
 
       <h2>1. Core Privacy Commitment</h2>
-      <p>DocMerge Pro is engineered with a strict zero-document-storage architecture. Your Google Docs text, client names, contracts, templates, and placeholder values are processed strictly inside your Google Apps Script execution session and are <strong>never transmitted to, stored on, or shared with any Corewell Studio server or third party</strong>.</p>
+      <p>DocMerge Pro is engineered with a strict zero-document-storage architecture. Your Google Docs™ text, client names, contracts, templates, and placeholder values are processed strictly inside your Google Apps Script™ execution session and are <strong>never transmitted to, stored on, or shared with any Corewell Studio server or third party</strong>.</p>
 
       <h2>2. Google OAuth Permissions Used</h2>
       <ul>
-        <li><code>https://www.googleapis.com/auth/documents.currentonly</code> — Allows DocMerge Pro to read and modify only the single Google Doc you currently have open when you actively click a button in the sidebar or menu. We cannot browse, list, or access other files in your Google Drive.</li>
-        <li><code>https://www.googleapis.com/auth/script.container.ui</code> — Used to render the DocMerge Pro sidebar interface and add-on menu inside Google Docs.</li>
+        <li><code>https://www.googleapis.com/auth/documents.currentonly</code> — Allows DocMerge Pro to read and modify only the single Google Docs™ document you currently have open when you actively click a button in the sidebar or menu. We cannot browse, list, or access other files in your Google Drive™.</li>
+        <li><code>https://www.googleapis.com/auth/script.container.ui</code> — Used to render the DocMerge Pro sidebar interface and add-on menu inside Google Docs™.</li>
         <li><code>https://www.googleapis.com/auth/script.external_request</code> — Used solely to validate optional DocMerge Pro license keys against Gumroad's license API (<code>https://api.gumroad.com/v2/licenses/verify</code>). No document text is ever sent in this request.</li>
       </ul>
 
       <h2>3. Local User Preferences</h2>
-      <p>Your Free-tier monthly merge counter, optional Pro license status, custom saved clauses, and saved client presets are stored privately within your own Google account via Google Apps Script <code>PropertiesService.getUserProperties()</code>. Corewell Studio cannot view or read your UserProperties.</p>
+      <p>Your Free-tier monthly merge counter, optional Pro license status, custom saved clauses, and saved client presets are stored privately within your own Google account via Google Apps Script™ <code>PropertiesService.getUserProperties()</code>. Corewell Studio cannot view or read your UserProperties.</p>
 
       <h2>4. Google API Services User Data Policy</h2>
-      <p>DocMerge Pro's use and transfer to any other app of information received from Google APIs strictly adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener">Google API Services User Data Policy</a>, including the Limited Use requirements. We do not use Workspace data for advertising, profiling, or training AI/ML models.</p>
+      <p>DocMerge Pro's use and transfer to any other app of information received from Google APIs strictly adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener">Google API Services User Data Policy</a>, including the Limited Use requirements. We do not use Google Workspace™ data for advertising, profiling, or training AI/ML models.</p>
+
+      <h2>License Verification and Account Data</h2>
+  <p>When DocMerge Pro verifies a license key with Gumroad, it sends the license key, its Gumroad product ID, and a flag indicating whether to increment the activation count. It does this when you activate a key and when a stored Pro license needs to be checked again after its cache expires. Gumroad may return the purchaser's email address; this is saved with the license status in your private user properties and is removed when you remove the license. DocMerge Pro does not request permission to read your Google account email address or profile.</p>
 
       <h2>5. Contact &amp; Data Deletion</h2>
-      <p>You can remove all stored settings at any time by clicking "Remove" on your license key in the Pro tab and uninstalling DocMerge Pro from Google Workspace Marketplace. For privacy inquiries, email <a href="mailto:corewellstudio.apps@gmail.com">corewellstudio.apps@gmail.com</a>.</p>
+      <p>You can remove your license key by clicking "Remove" in the Pro tab and revoke access at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>. For privacy inquiries, email <a href="mailto:corewellstudio.apps@gmail.com">corewellstudio.apps@gmail.com</a>.</p>
     </div>
   </div>
 
-  <footer>
+<footer>
     <div class="wrap foot-flex">
       <div>&copy; 2026 Corewell Studio</div>
       <div><a href="index.html">Home</a><a href="terms.html">Terms</a><a href="support.html">Support</a></div>
     </div>
   </footer>
+<div class="trademark-attribution" style="max-width:1100px;margin:0 auto;padding:0 24px 24px;font-size:12px;line-height:1.6;color:#475569;">Google Docs™, Google Apps Script™, Google Drive™ and Google Workspace™ are trademarks of Google LLC. DocMerge Pro is an independent product of Corewell Studio and is not affiliated with or endorsed by Google LLC.</div>
 </body>
 </html>
